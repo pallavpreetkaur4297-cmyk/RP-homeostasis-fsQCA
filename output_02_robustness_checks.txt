@@ -1,0 +1,1902 @@
+fsQCA R Console Output: Robustness Checks
+
+Entrepreneurial ecosystem homeostasis and productive entrepreneurship, 88 Australian SA4 regions
+Software: R 4.5.3, QCA package 3.25. Output is the console transcript of the run
+(commands are echoed with the output). Run on 18 November 2026; compiled 1 December 2026.
+
+
+Contents (script, paper tables):
+ Script 2: alternative calibration (20/50/80) and stricter consistency (0.90): Tables A.8, A.9, Section 4.4
+ Script 3: unicorn firms, necessity analysis: Table A.10
+ Script 4: frequency threshold of two cases: Tables A.6, A.7
+
+
+The main-analysis output is in output_01_main_analysis.txt (Tables 2–6 and A.1–A.5).
+
+
+Note (1 December 2026): the second outcome was renamed from "high-growth entrepreneurship" to
+"Productive entrepreneurship". In this file the label (and the data column name
+Highgrowth.entrepreneurship, now Productive.entrepreneurship) was replaced in the text only.
+No numbers or results were changed.
+
+> ###############################################################################
+> # RUN ALL ROBUSTNESS SCRIPTS AND SAVE THE CONSOLE OUTPUT
+> # Runs Scripts 2, 3 and 4 in order and saves everything printed to
+> #   Robustness_Console_Output.txt (in the data folder).
+> # Just edit data_dir below, then run the whole file (Source, or Ctrl+A, Ctrl+Enter).
+> ###############################################################################
+> data_dir <- "<data folder>"
+> setwd(data_dir)
+>
+> # Make sure the data file has the name the scripts expect (FSQCA_data.csv)
+> if (!file.exists("FSQCA_data.csv")) {
++   cand <- list.files(".", pattern = "^FSQCA[ _]?data\\.csv$", ignore.case = TRUE)
++   if (length(cand) == 0) stop("FSQCA data file not found in ", getwd())
++   file.copy(cand[1], "FSQCA_data.csv")
++ }
+[1] TRUE
+>
+> while (sink.number() > 0) sink()                       # close any open sink
+> sink("Robustness_Console_Output.txt", split = TRUE)
+> cat("fsQCA robustness checks. Run:", format(Sys.time()), "\n")
+fsQCA robustness checks. Run: 2026-11-18 11:13:34
+> cat("R version:", R.version.string, "| QCA version:",
++     as.character(packageVersion("QCA")), "\n\n")
+R version: R version 4.5.3 (2026-03-11 ucrt) | QCA version: 3.25
+
+>
+> ###############################################################################
+> # SCRIPT 2: CALIBRATION ANCHORS AND CONSISTENCY THRESHOLD (Tables A.8, A.9; Section 4.4)
+> ###############################################################################
+> ###############################################################################
+> # SCRIPT 2 OF 4: ROBUSTNESS - CALIBRATION ANCHORS AND
+> #                                        CONSISTENCY THRESHOLD
+> #
+> # Produces: Tables A.8 and A.9 (alternative calibration) and the stricter-
+> #            threshold (0.90) results summarised in Section 4.4 (not reported
+> #            as separate tables). The truth tables underlying Tables A.8 and A.9
+> #            are printed to the console but are not reported in the paper.
+> # Input:     FSQCA_data.csv (raw, pre-transformation values).
+> #
+> # Design (Section 4.4) - each factor is varied independently of the other:
+> #   Alternative calibration: CAUSAL CONDITIONS recalibrated at the 20th / 50th /
+> #     80th percentile of the transformed variable. The OUTCOME anchors stay at
+> #     25th / 50th / 75th. Consistency thresholds stay at 0.80 / 0.85.
+> #   Stricter threshold: original 25/50/75 calibration, incl.cut raised to 0.90.
+> # All runs use the same transformation as the main analysis (Script 1) and
+> # n.cut = 3, pri.cut = 0.65.
+> ###############################################################################
+>
+> ## ---- Packages ---------------------------------------------------------------
+> if (!requireNamespace("QCA", quietly = TRUE)) install.packages("QCA")
+> library(QCA)
+>
+> ## ---- Load raw data and clean column names -----------------------------------
+> data <- read.csv("FSQCA_data.csv", stringsAsFactors = FALSE, check.names = TRUE)
+>
+> names(data) <- trimws(names(data))
+> names(data) <- gsub("\\.$", "", names(data))
+> data$SA4.region <- trimws(data$SA4.region)
+> rownames(data) <- data$SA4.region
+>
+> outcome_A <- "Homeostasis"
+> outcome_B <- "Productive.entrepreneurship"
+> condition_vars <- c(
++   "Intermediaries", "Finance", "Digital.infrastructure",
++   "Physical.infrastructure", "Talent", "Demand", "Culture",
++   "New.knowledge", "Networks"
++ )
+> all_vars <- c(outcome_A, outcome_B, condition_vars)
+>
+> missing_vars <- all_vars[!all_vars %in% names(data)]
+> if (length(missing_vars) > 0) {
++   stop(sprintf("Missing expected column(s): %s. Check the raw file's column names.",
++                 paste(missing_vars, collapse = ", ")))
++ }
+> cat(sprintf("Loaded %d cases, %d causal conditions, 2 outcomes.\n",
++              nrow(data), length(condition_vars)))
+Loaded 88 cases, 9 causal conditions, 2 outcomes.
+>
+> ## ---- Transformation (applied BEFORE fuzzy calibration) ----------------------
+> ## Conditions: z-score -> exponentiate -> normalise to mean = 1 -> cap at 5.
+> ## Outcomes:    ratio to sample mean -> cap at 5.
+> transform_condition <- function(x) {
++   z <- as.numeric(scale(x))
++   e <- exp(z)
++   pmin(e / mean(e), 5)
++ }
+
+> transform_outcome <- function(x) pmin(x / mean(x), 5)
+>
+> transformed <- data.frame(row.names = rownames(data))
+> for (v in condition_vars) transformed[[v]] <- transform_condition(as.numeric(data[[v]]))
+> transformed[[outcome_A]] <- transform_outcome(as.numeric(data[[outcome_A]]))
+> transformed[[outcome_B]] <- transform_outcome(as.numeric(data[[outcome_B]]))
+>
+> ## ---- Direct-method fuzzy calibration (Ragin, 2008) ---------------------------
+> ## Anchors are percentiles of the variable's own distribution:
+> ##     full non-membership = p_low, crossover = p_mid, full membership = p_high.
+> ## A constant of 0.001 is then added to every membership score below 1 (capped
+>
+> ## at 0.999) so that no case sits at exactly 0.50 and is dropped from the truth
+> ## table (cf. Fiss, 2011). This is the adjustment used for ALL reported results.
+> calibrate_pct <- function(x, p_low, p_mid, p_high) {
++    th <- quantile(x, probs = c(p_low, p_mid, p_high), na.rm = TRUE)
++    if (length(unique(th)) < 3) stop("Percentile thresholds are not distinct.")
++    fs <- calibrate(x, type = "fuzzy",
++                     thresholds = c(e = th[[1]], cr = th[[2]], i = th[[3]]))
++    below_one <- which(fs < 1)
++    fs[below_one] <- pmin(fs[below_one] + 0.001, 0.999)
++    fs
++ }
+>
+> dir.exp <- setNames(rep(1, length(condition_vars)), condition_vars)     # presence expected
+>
+> ## ---- Helper: truth table + complex / parsimonious / intermediate solutions ---
+> run_solutions <- function(fs_df, outcome, incl.cut, pri.cut = 0.65, n.cut = 3, label) {
++    cat("\n\n========================================\n")
++    cat(label, "| incl.cut =", incl.cut, "| pri.cut =", pri.cut, "| n.cut =", n.cut, "\n")
++    cat("========================================\n\n")
++
++       tt <- truthTable(fs_df, outcome = outcome, conditions = condition_vars,
++                        incl.cut = incl.cut, pri.cut = pri.cut, n.cut = n.cut,
++                        show.cases = TRUE, sort.by = "incl")
++       print(tt)
++
++       n_retained <- sum(tt$tt$n >= n.cut)
++       cat(sprintf("\nConfigurations meeting n.cut: %d; treated as remainders: %d of %d (%.0f%%)\n",
++                   n_retained, 2^length(condition_vars) - n_retained, 2^length(condition_vars),
++                   100 * (2^length(condition_vars) - n_retained) / 2^length(condition_vars)))
++
++       sol_complex <- minimize(tt, details = TRUE, show.cases = TRUE)
++       cat("\n--- COMPLEX SOLUTION ---\n"); print(sol_complex)
++
++       sol_pars <- tryCatch(
++         minimize(tt, details = TRUE, show.cases = TRUE, include = "?", method = "CCubes"),
++         error = function(e) { cat("PARSIMONIOUS SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++       if (!is.null(sol_pars)) { cat("\n--- PARSIMONIOUS SOLUTION ---\n"); print(sol_pars) }
++
++       sol_int <- tryCatch(
++         minimize(tt, details = TRUE, show.cases = TRUE, include = "?",
++                  dir.exp = dir.exp, method = "CCubes"),
++         error = function(e) { cat("INTERMEDIATE SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++       if (!is.null(sol_int)) { cat("\n--- INTERMEDIATE SOLUTION ---\n"); print(sol_int) }
++
++       list(tt = tt, complex = sol_complex, parsimonious = sol_pars, intermediate = sol_int)
++ }
+>
+> ## ---- Calibration sets --------------------------------------------------------
+> ## Original (25/50/75) for every variable - used for the 0.90 threshold runs.
+> fs_2575 <- as.data.frame(lapply(transformed, function(v) calibrate_pct(v, 0.25, 0.50, 0.75)))
+> rownames(fs_2575) <- rownames(transformed)
+>
+> ## Alternative: conditions at 20/50/80, outcomes left at 25/50/75.
+> fs_alt <- fs_2575
+> for (v in condition_vars) fs_alt[[v]] <- calibrate_pct(transformed[[v]], 0.20, 0.50, 0.80)
+>
+> cat("\n20th/50th/80th percentile anchors used for the causal conditions:\n")
+
+20th/50th/80th percentile anchors used for the causal conditions:
+> print(round(data.frame(
++   p20 = sapply(transformed[, condition_vars], quantile, 0.20),
++   p50 = sapply(transformed[, condition_vars], quantile, 0.50),
++   p80 = sapply(transformed[, condition_vars], quantile, 0.80)), 3))
+                              p20   p50   p80
+Intermediaries.20%          0.246 0.392 1.071
+Finance.20%                 0.243 0.388 1.359
+Digital.infrastructure.20% 0.235 0.639 1.720
+Physical.infrastructure.20% 0.315 0.511 1.618
+Talent.20%                  0.223 0.473 1.202
+Demand.20%                  0.180 0.360 0.787
+Culture.20%                 0.223 0.445 0.795
+New.knowledge.20%           0.255 1.400 1.697
+Networks.20%                0.252 0.349 2.781
+>
+
+> ## ---- Alternative calibration (Tables A.8 and A.9) ----------------------------
+> tableA8 <- run_solutions(fs_alt, outcome_A, incl.cut = 0.80, n.cut = 3,
++   label = "TABLE A.8: Homeostasis - alternative calibration (conditions 20/50/80)")
+
+
+========================================
+TABLE A.8: Homeostasis - alternative calibration (conditions 20/50/80) | incl.cut = 0.8 | pri.cut = 0.65 | n.cut = 3
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+      Intermediaries Finance Digital.infrastructure Physical.infrastructure
+512         1            1             1                       1
+511         1            1             1                       1
+506         1            1             1                       1
+378         1            0             1                       1
+507         1            1             1                       1
+135         0            1             0                       0
+  8         0            0             0                       0
+ 10         0            0             0                       0
+  2         0            0             0                       0
+  1         0            0             0                       0
+      Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512     1      1       1          1          1        1     8 0.961 0.947
+511     1      1       1          1          0        1     4 0.905 0.829
+506     1      1       0          0          1        1     3 0.871 0.773
+378     1      1       0          0          1        1     5 0.807 0.700
+507     1      1       0          1          0        0     6 0.791 0.685
+135     0      0       1          1          0        0     8 0.639 0.411
+  8     0      0       1          1          1        0     4 0.600 0.358
+ 10     0      1       0          0          1        0     3 0.511 0.132
+  2     0      0       0          0          1        0     8 0.447 0.198
+  1     0      0       0          0          0        0     3 0.380 0.177
+      cases
+512   Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+511   Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+506   Brisbane - South,Brisbane Inner City,Perth - North West
+378   Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+507   Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+135   Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+  8   Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+ 10   Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+  2   Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+  1   Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+
+
+Configurations meeting n.cut: 10; treated as remainders: 502 of 512 (98%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge +
+    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks
+    -> Homeostasis
+
+                                                                                                                 inclS   PRI   covS   covU
+-------------------------------------------------------------------------------------------------------------------------------------------
+1     Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.937 0.910 0.258 0.206
+2 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks 0.823 0.727 0.141 0.089
+-------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                             M1 0.892 0.849 0.347
+
+                                                                                                                 cases
+----------------------------------------------------------------------------------------------------------------------
+1     Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                                 Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbou
+   rne - South East,Melbourne - West
+2 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                                 Brisbane - South,Brisbane Inner City,Perth - North West
+----------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M01: Intermediaries*Culture + Intermediaries*~New.knowledge -> Homeostasis
+M02: Intermediaries*Culture + Intermediaries*Networks -> Homeostasis
+M03: Intermediaries*Culture + Digital.infrastructure*~New.knowledge
+     -> Homeostasis
+M04: Intermediaries*Culture + Digital.infrastructure*Networks -> Homeostasis
+M05: Intermediaries*Culture + Physical.infrastructure*~New.knowledge
+     -> Homeostasis
+M06: Intermediaries*Culture + Physical.infrastructure*Networks -> Homeostasis
+M07: Intermediaries*Culture + Talent*~New.knowledge -> Homeostasis
+
+M08: Intermediaries*Culture + Talent*Networks -> Homeostasis
+M09: Intermediaries*~New.knowledge + Digital.infrastructure*Culture
+     -> Homeostasis
+M10: Intermediaries*~New.knowledge + Physical.infrastructure*Culture
+     -> Homeostasis
+M11: Intermediaries*~New.knowledge + Talent*Culture -> Homeostasis
+M12: Intermediaries*~New.knowledge + Demand*Culture -> Homeostasis
+M13: Intermediaries*Networks + Digital.infrastructure*Culture -> Homeostasis
+M14: Intermediaries*Networks + Physical.infrastructure*Culture -> Homeostasis
+M15: Intermediaries*Networks + Talent*Culture -> Homeostasis
+M16: Intermediaries*Networks + Demand*Culture -> Homeostasis
+M17: Digital.infrastructure*Culture + Digital.infrastructure*~New.knowledge
+     -> Homeostasis
+M18: Digital.infrastructure*Culture + Digital.infrastructure*Networks
+     -> Homeostasis
+M19: Digital.infrastructure*Culture + Physical.infrastructure*~New.knowledge
+     -> Homeostasis
+M20: Digital.infrastructure*Culture + Physical.infrastructure*Networks
+     -> Homeostasis
+M21: Digital.infrastructure*Culture + Talent*~New.knowledge -> Homeostasis
+M22: Digital.infrastructure*Culture + Talent*Networks -> Homeostasis
+M23: Digital.infrastructure*~New.knowledge + Physical.infrastructure*Culture
+     -> Homeostasis
+M24: Digital.infrastructure*~New.knowledge + Talent*Culture -> Homeostasis
+M25: Digital.infrastructure*~New.knowledge + Demand*Culture -> Homeostasis
+M26: Digital.infrastructure*Networks + Physical.infrastructure*Culture
+     -> Homeostasis
+M27: Digital.infrastructure*Networks + Talent*Culture -> Homeostasis
+M28: Digital.infrastructure*Networks + Demand*Culture -> Homeostasis
+M29: Physical.infrastructure*Culture + Physical.infrastructure*~New.knowledge
+     -> Homeostasis
+M30: Physical.infrastructure*Culture + Physical.infrastructure*Networks
+     -> Homeostasis
+M31: Physical.infrastructure*Culture + Talent*~New.knowledge -> Homeostasis
+M32: Physical.infrastructure*Culture + Talent*Networks -> Homeostasis
+M33: Physical.infrastructure*~New.knowledge + Talent*Culture -> Homeostasis
+M34: Physical.infrastructure*~New.knowledge + Demand*Culture -> Homeostasis
+M35: Physical.infrastructure*Networks + Talent*Culture -> Homeostasis
+M36: Physical.infrastructure*Networks + Demand*Culture -> Homeostasis
+M37: Talent*Culture + Talent*~New.knowledge -> Homeostasis
+M38: Talent*Culture + Talent*Networks -> Homeostasis
+M39: Talent*~New.knowledge + Demand*Culture -> Homeostasis
+M40: Talent*Networks + Demand*Culture -> Homeostasis
+
+
+                                                          --------------------------
+                                            inclS   PRI   covS   covU   (M1)   (M2)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture 0.849 0.801 0.434 0.005 0.208 0.156
+ 2           Intermediaries*~New.knowledge 0.830 0.789 0.415 0.004 0.189
+ 3                 Intermediaries*Networks 0.860 0.825 0.385 0.000             0.107
+ 4          Digital.infrastructure*Culture 0.848 0.800 0.406 0.000
+ 5   Digital.infrastructure*~New.knowledge 0.717 0.662 0.433 0.010
+ 6         Digital.infrastructure*Networks 0.756 0.701 0.394 0.000
+ 7         Physical.infrastructure*Culture 0.779 0.722 0.395 0.002
+ 8 Physical.infrastructure*~New.knowledge 0.703 0.633 0.381 0.000
+ 9        Physical.infrastructure*Networks 0.780 0.725 0.381 0.000
+10                          Talent*Culture 0.898 0.862 0.453 0.003
+11                   Talent*~New.knowledge 0.810 0.763 0.442 0.002
+12                         Talent*Networks 0.854 0.814 0.411 0.000
+13                          Demand*Culture 0.873 0.836 0.426 0.004
+------------------------------------------------------------------------------------
+                                        M1 0.819 0.775 0.623
+                                        M2 0.825 0.774 0.542
+                                        M3 0.739 0.683 0.658
+                                        M4 0.752 0.689 0.575
+                                        M5 0.734 0.668 0.623
+                                        M6 0.768 0.701 0.570
+                                        M7 0.798 0.748 0.656
+                                        M8 0.815 0.760 0.579
+                                        M9 0.811 0.765 0.611
+                                       M10 0.770 0.719 0.618
+                                       M11 0.843 0.801 0.648
+                                       M12 0.825 0.783 0.637
+                                       M13 0.818 0.766 0.538
+                                       M14 0.768 0.708 0.535
+                                       M15 0.853 0.808 0.571
+                                       M16 0.831 0.785 0.556
+                                       M17 0.745 0.691 0.619
+                                       M18 0.756 0.692 0.523
+                                       M19 0.733 0.668 0.598
+                                       M20 0.768 0.701 0.542
+                                       M21 0.794 0.744 0.636
+                                       M22 0.809 0.753 0.554
+                                       M23 0.706 0.650 0.640
+                                       M24 0.762 0.708 0.673
+
+                                       M25   0.750   0.699   0.647
+                                       M26   0.709   0.642   0.544
+                                       M27   0.778   0.716   0.583
+                                       M28   0.763   0.704   0.555
+                                       M29   0.701   0.636   0.574
+                                       M30   0.729   0.658   0.502
+                                       M31   0.756   0.701   0.641
+                                       M32   0.764   0.703   0.563
+                                       M33   0.758   0.693   0.637
+                                       M34   0.749   0.690   0.621
+                                       M35   0.797   0.735   0.590
+                                       M36   0.785   0.724   0.557
+                                       M37   0.831   0.786   0.652
+                                       M38   0.852   0.804   0.566
+                                       M39   0.809   0.764   0.661
+                                       M40   0.826   0.777   0.578
+
+
+------------------------------------------------------------------------------------
+                                            (M3)   (M4)   (M5)   (M6)   (M7)   (M8)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture 0.225 0.181 0.242 0.189 0.214 0.168
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks
+ 4          Digital.infrastructure*Culture
+ 5   Digital.infrastructure*~New.knowledge 0.224
+ 6         Digital.infrastructure*Networks         0.141
+ 7         Physical.infrastructure*Culture
+ 8 Physical.infrastructure*~New.knowledge                 0.189
+ 9        Physical.infrastructure*Networks                       0.136
+10                          Talent*Culture
+11                   Talent*~New.knowledge                              0.222
+12                         Talent*Networks                                     0.145
+13                          Demand*Culture
+------------------------------------------------------------------------------------
+
+
+------------------------------------------------------------------------------------
+                                            (M9)   (M10) (M11) (M12) (M13) (M14)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge 0.205 0.223 0.195 0.211
+ 3                 Intermediaries*Networks                              0.132 0.140
+ 4          Digital.infrastructure*Culture 0.197                        0.153
+ 5   Digital.infrastructure*~New.knowledge
+ 6         Digital.infrastructure*Networks
+ 7         Physical.infrastructure*Culture         0.204                       0.150
+ 8 Physical.infrastructure*~New.knowledge
+ 9        Physical.infrastructure*Networks
+10                          Talent*Culture                0.233
+11                   Talent*~New.knowledge
+12                         Talent*Networks
+13                          Demand*Culture                       0.223
+------------------------------------------------------------------------------------
+
+
+------------------------------------------------------------------------------------
+                                            (M15) (M16) (M17) (M18) (M19) (M20)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks 0.119 0.130
+ 4          Digital.infrastructure*Culture                0.186 0.129 0.217 0.161
+ 5   Digital.infrastructure*~New.knowledge                0.213
+ 6         Digital.infrastructure*Networks                       0.117
+ 7         Physical.infrastructure*Culture
+ 8 Physical.infrastructure*~New.knowledge                               0.192
+ 9        Physical.infrastructure*Networks                                     0.136
+10                          Talent*Culture 0.186
+11                   Talent*~New.knowledge
+12                         Talent*Networks
+13                          Demand*Culture         0.171
+------------------------------------------------------------------------------------
+
+
+------------------------------------------------------------------------------------
+                                            (M21) (M22) (M23) (M24) (M25) (M26)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks
+ 4          Digital.infrastructure*Culture 0.194 0.142
+ 5   Digital.infrastructure*~New.knowledge                0.244 0.221 0.221
+ 6         Digital.infrastructure*Networks                                     0.149
+ 7         Physical.infrastructure*Culture                0.207                0.150
+ 8 Physical.infrastructure*~New.knowledge
+
+ 9        Physical.infrastructure*Networks
+10                          Talent*Culture                       0.240
+11                   Talent*~New.knowledge 0.230
+12                         Talent*Networks         0.148
+13                          Demand*Culture                              0.214
+------------------------------------------------------------------------------------
+
+
+------------------------------------------------------------------------------------
+                                            (M27) (M28) (M29) (M30) (M31) (M32)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks
+ 4          Digital.infrastructure*Culture
+ 5   Digital.infrastructure*~New.knowledge
+ 6         Digital.infrastructure*Networks 0.131 0.129
+ 7         Physical.infrastructure*Culture                0.193 0.121 0.199 0.151
+ 8 Physical.infrastructure*~New.knowledge                 0.178
+ 9        Physical.infrastructure*Networks                       0.107
+10                          Talent*Culture 0.189
+11                   Talent*~New.knowledge                              0.246
+12                         Talent*Networks                                     0.167
+13                          Demand*Culture         0.161
+------------------------------------------------------------------------------------
+
+
+------------------------------------------------------------------------------------
+                                            (M33) (M34) (M35) (M36) (M37) (M38)
+------------------------------------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks
+ 4          Digital.infrastructure*Culture
+ 5   Digital.infrastructure*~New.knowledge
+ 6         Digital.infrastructure*Networks
+ 7         Physical.infrastructure*Culture
+ 8 Physical.infrastructure*~New.knowledge 0.185 0.194
+ 9        Physical.infrastructure*Networks                0.137 0.131
+10                          Talent*Culture 0.256          0.208         0.210 0.154
+11                   Talent*~New.knowledge                              0.199
+12                         Talent*Networks                                     0.113
+13                          Demand*Culture         0.240         0.175
+------------------------------------------------------------------------------------
+
+--------------------------------------------------------
+                                            (M39) (M40)
+--------------------------------------------------------
+ 1                  Intermediaries*Culture
+ 2           Intermediaries*~New.knowledge
+ 3                 Intermediaries*Networks
+ 4          Digital.infrastructure*Culture
+ 5   Digital.infrastructure*~New.knowledge
+ 6         Digital.infrastructure*Networks
+ 7         Physical.infrastructure*Culture
+ 8 Physical.infrastructure*~New.knowledge
+ 9        Physical.infrastructure*Networks
+10                          Talent*Culture
+11                   Talent*~New.knowledge 0.235
+12                         Talent*Networks         0.152
+13                          Demand*Culture 0.219 0.167
+--------------------------------------------------------
+
+                                            cases
+-------------------------------------------------
+ 1                  Intermediaries*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 2           Intermediaries*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West
+ 3                 Intermediaries*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 4          Digital.infrastructure*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 5   Digital.infrastructure*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West
+ 6         Digital.infrastructure*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 7         Physical.infrastructure*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 8 Physical.infrastructure*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West
+ 9        Physical.infrastructure*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+
+10                          Talent*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+11                   Talent*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West
+12                         Talent*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                        Brisbane - South,Brisbane Inner City,Perth - North West;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+13                          Demand*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+-------------------------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P3, C1P5, C1P7, C1P9, C1P10, C1P11, C1P12, C1P17, C1P19, C1P21, C1P23, C1P24, C1P25, C1P29, C1P31, C1P33, C1P34, C1P37, C1P39:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks +
+       Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge -> Homeostasis
+
+                                                                                                              inclS   PRI   covS   covU
+----------------------------------------------------------------------------------------------------------------------------------------
+1        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks 0.892 0.856 0.256 0.103
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.937 0.910 0.258 0.105
+----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          M1 0.896 0.855 0.361
+
+                                                                                                              cases
+-------------------------------------------------------------------------------------------------------------------
+1        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                              Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+    - South East,Melbourne - West
+-------------------------------------------------------------------------------------------------------------------
+
+
+From C1P2, C1P4, C1P6, C1P8, C1P13, C1P14, C1P15, C1P16, C1P18, C1P20, C1P22, C1P26, C1P27, C1P28, C1P30, C1P32, C1P35, C1P36, C1P38, C1P40:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks + Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge
+       -> Homeostasis
+
+                                                                                                              inclS   PRI   covS   covU
+----------------------------------------------------------------------------------------------------------------------------------------
+1                       Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks 0.907 0.882 0.305 0.150
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.937 0.910 0.258 0.104
+----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          M1 0.907 0.876 0.409
+
+                                                                                                              cases
+-------------------------------------------------------------------------------------------------------------------
+1                       Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                                                                              Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+    - South East,Melbourne - West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                              Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+    - South East,Melbourne - West
+-------------------------------------------------------------------------------------------------------------------
+
+> tableA9 <- run_solutions(fs_alt, outcome_B, incl.cut = 0.85, n.cut = 3,
++   label = "TABLE A.9: Productive entrepreneurship - alternative calibration (conditions 20/50/80)")
+
+
+========================================
+TABLE A.9: Productive entrepreneurship - alternative calibration (conditions 20/50/80) | incl.cut = 0.85 | pri.cut = 0.65 | n.cut = 3
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+      Intermediaries Finance Digital.infrastructure Physical.infrastructure Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512         1           1              1                       1              1      1       1          1          1        1     8 0.974 0.962
+507         1           1              1                       1              1      1       0          1          0        1     6 0.944 0.920
+506         1           1              1                       1              1      1       0          0          1        1     3 0.924 0.866
+378         1           0              1                       1              1      1       0          0          1        1     5 0.890 0.826
+511         1           1              1                       1              1      1       1          1          0        1     4 0.862 0.766
+  8         0           0              0                       0              0      0       1          1          1        0     4 0.576 0.193
+ 10         0           0              0                       0              0      1       0          0          1        0     3 0.518 0.095
+  2         0           0              0                       0              0      0       0          0          1        0     8 0.413 0.091
+135         0           1              0                       0              0      0       1          1          0        0     8 0.410 0.143
+  1         0           0              0                       0              0      0       0          0          0        0     3 0.356 0.085
+      cases
+512   Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+507   Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+506   Brisbane - South,Brisbane Inner City,Perth - North West
+
+378   Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+511   Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+  8   Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+ 10   Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+  2   Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+135   Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+  1   Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+
+
+Configurations meeting n.cut: 10; treated as remainders: 502 of 512 (98%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge +
+    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*~Networks +
+    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks -> Productive.entrepreneurship
+
+                                                                                                                 inclS   PRI   covS   covU
+-------------------------------------------------------------------------------------------------------------------------------------------
+1     Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.909 0.867 0.267 0.098
+2   Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*~Networks 0.908 0.870 0.283 0.103
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks 0.904 0.854 0.166 0.094
+-------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                             M1 0.922 0.898 0.478
+
+                                                                                                                 cases
+----------------------------------------------------------------------------------------------------------------------
+1      Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                                 Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbou
+   rne - South East,Melbourne - West
+2    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                                                                                                                 Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North Wes
+   t
+----------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M1: Intermediaries -> Productive.entrepreneurship
+M2: Digital.infrastructure -> Productive.entrepreneurship
+M3: Physical.infrastructure -> Productive.entrepreneurship
+M4: Talent -> Productive.entrepreneurship
+
+                                                 ---------------------------------
+                            inclS   PRI   covS   covU   (M1)   (M2)   (M3)   (M4)
+----------------------------------------------------------------------------------
+1           Intermediaries 0.814 0.771 0.786 0.008        -
+2   Digital.infrastructure 0.774 0.722 0.793 0.019               -
+3 Physical.infrastructure 0.735 0.685 0.744 0.014                       -
+4                   Talent 0.836 0.798 0.822 0.029                             -
+----------------------------------------------------------------------------------
+                        M1 0.814 0.771 0.786
+                        M2 0.774 0.722 0.793
+                        M3 0.735 0.685 0.744
+                        M4 0.836 0.798 0.822
+
+                            cases
+---------------------------------
+1           Intermediaries Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Syd
+   ney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                            Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer
+   East,Melbourne - South East,Melbourne - West
+2   Digital.infrastructure Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Syd
+   ney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                            Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer
+   East,Melbourne - South East,Melbourne - West
+3 Physical.infrastructure Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Syd
+   ney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                            Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer
+   East,Melbourne - South East,Melbourne - West
+4                   Talent Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Syd
+   ney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                            Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer
+   East,Melbourne - South East,Melbourne - West
+---------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P2, C1P3, C1P4:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks + Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge
+       -> Productive.entrepreneurship
+
+                                                                                                      inclS   PRI   covS   covU
+
+--------------------------------------------------------------------------------------------------------------------------------
+1               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks 0.935 0.913 0.335 0.155
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge 0.930 0.906 0.384 0.204
+--------------------------------------------------------------------------------------------------------------------------------
+                                                                                                  M1 0.922 0.900 0.539
+
+                                                                                                      cases
+-----------------------------------------------------------------------------------------------------------
+1               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                                                                      Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South
+    East,Melbourne - West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland;
+                                                                                                      Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - In
+   ner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+-----------------------------------------------------------------------------------------------------------
+
+>
+> ## ---- Stricter consistency threshold (Section 4.4) ---------------------------
+> strict_A <- run_solutions(fs_2575, outcome_A, incl.cut = 0.90, n.cut = 3,
++   label = "Homeostasis - threshold-only (incl.cut = 0.90, calibration 25/50/75)")
+
+
+========================================
+Homeostasis - threshold-only (incl.cut = 0.90, calibration 25/50/75) | incl.cut = 0.9 | pri.cut = 0.65 | n.cut = 3
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+      Intermediaries Finance Digital.infrastructure Physical.infrastructure Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512         1           1              1                       1              1      1       1          1          1        1     8 0.980 0.973
+511         1           1              1                       1              1      1       1          1          0        1     4 0.913 0.848
+506         1           1              1                       1              1      1       0          0          1        0     3 0.872 0.778
+378         1           0              1                       1              1      1       0          0          1        0     5 0.815 0.735
+507         1           1              1                       1              1      1       0          1          0        0     6 0.771 0.673
+135         0           1              0                       0              0      0       1          1          0        0     8 0.588 0.381
+  8         0           0              0                       0              0      0       1          1          1        0     4 0.572 0.329
+  2         0           0              0                       0              0      0       0          0          1        0     8 0.435 0.197
+ 10         0           0              0                       0              0      1       0          0          1        0     3 0.418 0.071
+  1         0           0              0                       0              0      0       0          0          0        0     3 0.363 0.162
+      cases
+512   Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+511   Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+506   Brisbane - South,Brisbane Inner City,Perth - North West
+378   Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+507   Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+135   Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+  8   Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+  2   Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+ 10   Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+  1   Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+
+
+Configurations meeting n.cut: 10; treated as remainders: 502 of 512 (98%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge -> Homeostasis
+
+                                                                                                              inclS   PRI   covS   covU
+----------------------------------------------------------------------------------------------------------------------------------------
+1 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.948 0.928 0.242        -
+----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          M1 0.948 0.928 0.242
+
+                                                                                                              cases
+-------------------------------------------------------------------------------------------------------------------
+1 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                              Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+    - South East,Melbourne - West
+-------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M1: Intermediaries*Culture -> Homeostasis
+M2: Digital.infrastructure*Culture -> Homeostasis
+M3: Physical.infrastructure*Culture -> Homeostasis
+M4: Talent*Culture -> Homeostasis
+M5: Demand*Culture -> Homeostasis
+
+                                                         ----------------------------------------
+                                    inclS   PRI   covS   covU   (M1)   (M2)   (M3)   (M4)   (M5)
+
+-------------------------------------------------------------------------------------------------
+1           Intermediaries*Culture 0.853 0.812 0.437 0.006        -
+2   Digital.infrastructure*Culture 0.849 0.807 0.391 0.000               -
+3 Physical.infrastructure*Culture 0.777 0.725 0.385 0.008                       -
+4                   Talent*Culture 0.906 0.878 0.463 0.024                             -
+5                   Demand*Culture 0.881 0.849 0.414 0.004                                    -
+-------------------------------------------------------------------------------------------------
+                                M1 0.853 0.812 0.437
+                                M2 0.849 0.807 0.391
+                                M3 0.777 0.725 0.385
+                                M4 0.906 0.878 0.463
+                                M5 0.881 0.849 0.414
+
+                                    cases
+-----------------------------------------
+1           Intermediaries*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne
+   - Outer East,Melbourne - South East,Melbourne - West
+2   Digital.infrastructure*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne
+   - Outer East,Melbourne - South East,Melbourne - West
+3 Physical.infrastructure*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne
+   - Outer East,Melbourne - South East,Melbourne - West
+4                   Talent*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne
+   - Outer East,Melbourne - South East,Melbourne - West
+5                   Demand*Culture Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne
+   - Outer East,Melbourne - South East,Melbourne - West
+-----------------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P2, C1P3, C1P4, C1P5:
+
+M1:    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge -> Homeostasis
+
+                                                                                                              inclS   PRI   covS   covU
+----------------------------------------------------------------------------------------------------------------------------------------
+1 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.948 0.928 0.242        -
+----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          M1 0.948 0.928 0.242
+
+                                                                                                              cases
+-------------------------------------------------------------------------------------------------------------------
+1 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                              Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+    - South East,Melbourne - West
+-------------------------------------------------------------------------------------------------------------------
+
+> strict_B <- run_solutions(fs_2575, outcome_B, incl.cut = 0.90, n.cut = 3,
++   label = "Productive entrepreneurship - threshold-only (incl.cut = 0.90, calibration 25/50/75)")
+
+
+========================================
+Productive entrepreneurship - threshold-only (incl.cut = 0.90, calibration 25/50/75) | incl.cut = 0.9 | pri.cut = 0.65 | n.cut = 3
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+      Intermediaries Finance Digital.infrastructure Physical.infrastructure Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512         1           1              1                       1              1      1       1          1          1        1     8 0.985 0.979
+507         1           1              1                       1              1      1       0          1          0        1     6 0.958 0.944
+506         1           1              1                       1              1      1       0          0          1        1     3 0.928 0.879
+378         1           0              1                       1              1      1       0          0          1        1     5 0.910 0.865
+511         1           1              1                       1              1      1       1          1          0        0     4 0.846 0.753
+  8         0           0              0                       0              0      0       1          1          1        0     4 0.544 0.128
+ 10         0           0              0                       0              0      1       0          0          1        0     3 0.447 0.052
+  2         0           0              0                       0              0      0       0          0          1        0     8 0.388 0.081
+  1         0           0              0                       0              0      0       0          0          0        0     3 0.339 0.070
+135         0           1              0                       0              0      0       1          1          0        0     8 0.314 0.096
+      cases
+512   Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+507   Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+506   Brisbane - South,Brisbane Inner City,Perth - North West
+378   Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+511   Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+  8   Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+ 10   Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+  2   Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+  1   Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+135   Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+
+
+Configurations meeting n.cut: 10; treated as remainders: 502 of 512 (98%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks +
+    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks +
+    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks -> Productive.entrepreneurship
+
+                                                                                                                         inclS   PRI   covS   covU
+---------------------------------------------------------------------------------------------------------------------------------------------------
+1          Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks 0.920 0.885 0.162 0.113
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks 0.958 0.944 0.175 0.130
+3    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks 0.985 0.979 0.152 0.112
+---------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     M1 0.957 0.945 0.405
+
+                                                                                                                         cases
+------------------------------------------------------------------------------------------------------------------------------
+1          Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                                         Brisbane - South,Brisbane Inner City,Perth - North West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Suth
+   erland
+3    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer Eas
+   t,Melbourne - South East,Melbourne - West
+------------------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M01: Intermediaries*~Culture + Intermediaries*Networks -> Productive.entrepreneurship
+M02: Intermediaries*~Culture + Finance*Networks -> Productive.entrepreneurship
+M03: Intermediaries*~Culture + Digital.infrastructure*Networks -> Productive.entrepreneurship
+M04: Intermediaries*~Culture + Physical.infrastructure*Networks -> Productive.entrepreneurship
+M05: Intermediaries*~Culture + Talent*Networks -> Productive.entrepreneurship
+M06: Intermediaries*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M07: Intermediaries*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M08: Intermediaries*Networks + Finance*~Culture -> Productive.entrepreneurship
+M09: Intermediaries*Networks + Digital.infrastructure*~Culture -> Productive.entrepreneurship
+M10: Intermediaries*Networks + Physical.infrastructure*~Culture -> Productive.entrepreneurship
+M11: Intermediaries*Networks + Talent*~Culture -> Productive.entrepreneurship
+M12: Intermediaries*Networks + ~Culture*New.knowledge -> Productive.entrepreneurship
+M13: Intermediaries*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+M14: Finance*~Culture + Digital.infrastructure*Networks -> Productive.entrepreneurship
+M15: Finance*~Culture + Physical.infrastructure*Networks -> Productive.entrepreneurship
+M16: Finance*~Culture + Talent*Networks -> Productive.entrepreneurship
+M17: Finance*Networks + Digital.infrastructure*~Culture -> Productive.entrepreneurship
+M18: Finance*Networks + Physical.infrastructure*~Culture -> Productive.entrepreneurship
+M19: Finance*Networks + Talent*~Culture -> Productive.entrepreneurship
+M20: Digital.infrastructure*~Culture + Digital.infrastructure*Networks -> Productive.entrepreneurship
+M21: Digital.infrastructure*~Culture + Physical.infrastructure*Networks -> Productive.entrepreneurship
+M22: Digital.infrastructure*~Culture + Talent*Networks -> Productive.entrepreneurship
+M23: Digital.infrastructure*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M24: Digital.infrastructure*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M25: Digital.infrastructure*Networks + Physical.infrastructure*~Culture -> Productive.entrepreneurship
+M26: Digital.infrastructure*Networks + Talent*~Culture -> Productive.entrepreneurship
+M27: Digital.infrastructure*Networks + ~Culture*New.knowledge -> Productive.entrepreneurship
+M28: Digital.infrastructure*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+M29: Physical.infrastructure*~Culture + Physical.infrastructure*Networks -> Productive.entrepreneurship
+M30: Physical.infrastructure*~Culture + Talent*Networks -> Productive.entrepreneurship
+M31: Physical.infrastructure*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M32: Physical.infrastructure*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M33: Physical.infrastructure*Networks + Talent*~Culture -> Productive.entrepreneurship
+M34: Physical.infrastructure*Networks + ~Culture*New.knowledge -> Productive.entrepreneurship
+M35: Physical.infrastructure*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+M36: Talent*~Culture + Talent*Networks -> Productive.entrepreneurship
+M37: Talent*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M38: Talent*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M39: Talent*Networks + ~Culture*New.knowledge -> Productive.entrepreneurship
+M40: Talent*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+
+
+                                                    --------------------------------------------------------------------------------------------------------------------------------------------------------
+                                      inclS   PRI   covS   covU   (M1)   (M2)   (M3)   (M4)   (M5)   (M6)   (M7)   (M8)   (M9)   (M10) (M11) (M12) (M13) (M14) (M15) (M16) (M17) (M18) (M19) (M20)
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 1           Intermediaries*~Culture 0.832 0.793 0.428 0.000 0.223 0.296 0.229 0.256 0.232 0.371 0.366
+ 2           Intermediaries*Networks 0.883 0.846 0.435 0.003 0.230                                                 0.303 0.236 0.263 0.239 0.370 0.288
+ 3                  Finance*~Culture 0.881 0.837 0.310 0.000                                                       0.178                                     0.174 0.196 0.179
+ 4                  Finance*Networks 0.915 0.883 0.353 0.001             0.220                                                                                                    0.216 0.239 0.222
+ 5   Digital.infrastructure*~Culture 0.746 0.686 0.458 0.000                                                              0.259                                                   0.322                0.221
+ 6   Digital.infrastructure*Networks 0.799 0.739 0.461 0.000                    0.262                                                                        0.325                                     0.224
+ 7 Physical.infrastructure*~Culture 0.732 0.676 0.417 0.000                                                                      0.245                                                   0.303
+ 8 Physical.infrastructure*Networks 0.766 0.709 0.427 0.005                            0.254                                                                        0.313
+ 9                   Talent*~Culture 0.827 0.790 0.465 0.001                                                                            0.269                                                   0.334
+10                   Talent*Networks 0.848 0.805 0.469 0.012                                  0.273                                                                        0.338
+11            ~Culture*New.knowledge 0.848 0.783 0.210 0.000                                                                                   0.145
+12         Demand*~Culture*~Networks 0.806 0.738 0.326 0.000                                                                                          0.179
+13           Demand*Culture*Networks 0.908 0.881 0.279 0.000                                         0.222
+
+14     Demand*New.knowledge*Networks 0.933 0.894 0.187 0.000                                                0.125
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                  M1 0.861 0.829 0.659
+                                  M2 0.858 0.825 0.649
+                                  M3 0.795 0.749 0.690
+                                  M4 0.781 0.737 0.683
+                                  M5 0.825 0.786 0.701
+                                  M6 0.856 0.826 0.650
+                                  M7 0.857 0.821 0.553
+                                  M8 0.875 0.839 0.613
+                                  M9 0.787 0.737 0.694
+                                 M10 0.787 0.738 0.680
+                                 M11 0.840 0.805 0.704
+                                 M12 0.871 0.835 0.580
+                                 M13 0.842 0.797 0.614
+                                 M14 0.811 0.760 0.635
+                                 M15 0.795 0.748 0.623
+                                 M16 0.849 0.808 0.649
+                                 M17 0.791 0.742 0.674
+                                 M18 0.791 0.745 0.656
+                                 M19 0.851 0.818 0.687
+                                 M20 0.791 0.746 0.682
+                                 M21 0.757 0.708 0.691
+                                 M22 0.770 0.719 0.718
+                                 M23 0.795 0.751 0.679
+                                 M24 0.785 0.731 0.583
+                                 M25 0.770 0.719 0.684
+                                 M26 0.792 0.747 0.716
+                                 M27 0.807 0.754 0.605
+                                 M28 0.799 0.748 0.625
+                                 M29 0.779 0.736 0.645
+                                 M30 0.779 0.731 0.704
+                                 M31 0.789 0.746 0.644
+                                 M32 0.778 0.725 0.546
+                                 M33 0.788 0.747 0.709
+                                 M34 0.789 0.739 0.575
+                                 M35 0.783 0.734 0.619
+                                 M36 0.840 0.807 0.714
+                                 M37 0.851 0.821 0.687
+                                 M38 0.850 0.815 0.591
+                                 M39 0.843 0.802 0.614
+                                 M40 0.820 0.772 0.651
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                      (M21) (M22) (M23) (M24) (M25) (M26) (M27) (M28) (M29) (M30) (M31) (M32) (M33) (M34) (M35) (M36) (M37) (M38) (M39) (M40)
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 1           Intermediaries*~Culture
+ 2           Intermediaries*Networks
+ 3                  Finance*~Culture
+ 4                  Finance*Networks
+ 5   Digital.infrastructure*~Culture 0.264 0.249 0.400 0.396
+ 6   Digital.infrastructure*Networks                              0.267 0.251 0.395 0.299
+ 7 Physical.infrastructure*~Culture                               0.224                       0.218 0.235 0.365 0.359
+ 8 Physical.infrastructure*Networks 0.233                                                     0.228                       0.244 0.365 0.293
+ 9                   Talent*~Culture                                     0.255                                            0.282                0.245 0.408 0.404
+10                   Talent*Networks         0.260                                                   0.287                                     0.249                0.404 0.325
+11            ~Culture*New.knowledge                                            0.145                                            0.148                              0.145
+12         Demand*~Culture*~Networks                                                   0.164                                            0.192                              0.182
+13           Demand*Culture*Networks                0.221                                                   0.227                                     0.222
+14     Demand*New.knowledge*Networks                       0.125                                                   0.129                                     0.126
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+                                      cases
+-------------------------------------------
+ 1           Intermediaries*~Culture Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and H
+   ornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 2           Intermediaries*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbour
+   ne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 3                  Finance*~Culture Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 4                  Finance*Networks Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,M
+   elbourne - West
+ 5   Digital.infrastructure*~Culture Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and H
+   ornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 6   Digital.infrastructure*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbour
+   ne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 7 Physical.infrastructure*~Culture Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and H
+   ornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 8 Physical.infrastructure*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbour
+   ne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 9                   Talent*~Culture Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and H
+   ornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+10                   Talent*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbour
+   ne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+11            ~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+12         Demand*~Culture*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+13           Demand*Culture*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+
+14     Demand*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+-------------------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P3, C1P4, C1P5, C1P8, C1P9, C1P10, C1P11, C1P12, C1P13, C1P14, C1P15, C1P16, C1P20, C1P21, C1P22, C1P25, C1P26, C1P27, C1P28, C1P29, C1P30, C1P33, C1P34, C1P35, C1P36, C1P39, C1P40:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks + Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge
+       -> Productive.entrepreneurship
+
+                                                                                                               inclS   PRI   covS   covU
+-----------------------------------------------------------------------------------------------------------------------------------------
+1                        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks 0.939 0.921 0.347 0.297
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge 0.959 0.945 0.180 0.130
+-----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           M1 0.947 0.934 0.476
+
+                                                                                                               cases
+--------------------------------------------------------------------------------------------------------------------
+1                        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                                                                               Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourn
+   e - South East,Melbourne - West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+--------------------------------------------------------------------------------------------------------------------
+
+
+From C1P2, C1P6, C1P7, C1P17, C1P18, C1P19, C1P23, C1P24, C1P31, C1P32, C1P37, C1P38:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*Networks +
+       Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge +
+       Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks -> Productive.entrepreneurship
+
+                                                                                                               inclS   PRI   covS   covU
+-----------------------------------------------------------------------------------------------------------------------------------------
+1               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*Networks 0.920 0.885 0.163 0.113
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge 0.959 0.945 0.180 0.130
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks 0.978 0.967 0.162 0.112
+-----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           M1 0.957 0.945 0.405
+
+                                                                                                               cases
+--------------------------------------------------------------------------------------------------------------------
+1               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourn
+   e - South East,Melbourne - West
+--------------------------------------------------------------------------------------------------------------------
+
+>
+> ## ---- Export -----------------------------------------------------------------
+>
+> sink("fsQCA_robustness_calibration_and_threshold.txt")
+> for (r in list(tableA8, tableA9, strict_A, strict_B)) {
++   print(r$tt); print(r$complex); print(r$parsimonious); print(r$intermediate)
++ }
+> sink()
+> cat("\nDone. File written to:", getwd(), "\n")
+
+Done. File written to: <data folder>
+>
+> ###############################################################################
+> # SCRIPT 3: UNICORN FIRMS (Table A.10)
+> ###############################################################################
+> ###############################################################################
+> # SCRIPT 3 OF 4: ROBUSTNESS - UNICORN FIRMS (Table A.10)
+> #
+> # Necessity analysis for unicorn presence (>USD 1bn valuation). Only 3 of 88
+> # regions host a unicorn (counts 1, 3 and 7), so percentile anchors would all
+> # be zero. The outcome is therefore calibrated CRISPLY: count > 0 = 1, else 0.
+> #
+> # Input: FSQCA_data.csv (raw). Needs the raw 'Unicorns' column.
+> #
+> # Calibration scale: for this analysis the nine causal conditions are
+> # calibrated at the 25th/50th/75th percentiles of their UNTRANSFORMED values
+> # (not of the z-score/exponential-transformed values used in Tables 4–6),
+> # as stated in the note to Table A.10.
+> ###############################################################################
+>
+> ## ---- Packages ---------------------------------------------------------------
+> if (!requireNamespace("QCA", quietly = TRUE)) install.packages("QCA")
+> library(QCA)
+>
+> ## ---- Load raw data and clean column names -----------------------------------
+> data <- read.csv("FSQCA_data.csv", stringsAsFactors = FALSE, check.names = TRUE)
+>
+
+> names(data) <- trimws(names(data))
+> names(data) <- gsub("\\.$", "", names(data))
+> data$SA4.region <- trimws(data$SA4.region)
+> rownames(data) <- data$SA4.region
+>
+> outcome_A <- "Homeostasis"
+> outcome_B <- "Productive.entrepreneurship"
+> condition_vars <- c(
++    "Intermediaries", "Finance", "Digital.infrastructure",
++    "Physical.infrastructure", "Talent", "Demand", "Culture",
++    "New.knowledge", "Networks"
++ )
+> all_vars <- c(outcome_A, outcome_B, condition_vars)
+>
+> missing_vars <- all_vars[!all_vars %in% names(data)]
+> if (length(missing_vars) > 0) {
++    stop(sprintf("Missing expected column(s): %s. Check the raw file's column names.",
++                  paste(missing_vars, collapse = ", ")))
++ }
+> cat(sprintf("Loaded %d cases, %d causal conditions, 2 outcomes.\n",
++               nrow(data), length(condition_vars)))
+Loaded 88 cases, 9 causal conditions, 2 outcomes.
+>
+> ## ---- Transformation (applied BEFORE fuzzy calibration) ----------------------
+> ## Conditions: z-score -> exponentiate -> normalise to mean = 1 -> cap at 5.
+> ## Outcomes:     ratio to sample mean -> cap at 5.
+> transform_condition <- function(x) {
++    z <- as.numeric(scale(x))
++    e <- exp(z)
++    pmin(e / mean(e), 5)
++ }
+> transform_outcome <- function(x) pmin(x / mean(x), 5)
+>
+> transformed <- data.frame(row.names = rownames(data))
+> for (v in condition_vars) transformed[[v]] <- transform_condition(as.numeric(data[[v]]))
+> transformed[[outcome_A]] <- transform_outcome(as.numeric(data[[outcome_A]]))
+> transformed[[outcome_B]] <- transform_outcome(as.numeric(data[[outcome_B]]))
+>
+> ## ---- Direct-method fuzzy calibration (Ragin, 2008) ---------------------------
+> ## Anchors are percentiles of the variable's own distribution:
+> ##      full non-membership = p_low, crossover = p_mid, full membership = p_high.
+> ## A constant of 0.001 is then added to every membership score below 1 (capped
+> ## at 0.999) so that no case sits at exactly 0.50 and is dropped from the truth
+> ## table (cf. Fiss, 2011). This is the adjustment used for ALL reported results.
+> calibrate_pct <- function(x, p_low, p_mid, p_high) {
++     th <- quantile(x, probs = c(p_low, p_mid, p_high), na.rm = TRUE)
++
++      if (length(unique(th)) < 3) stop("Percentile thresholds are not distinct.")
++      fs <- calibrate(x, type = "fuzzy",
++                       thresholds = c(e = th[[1]], cr = th[[2]], i = th[[3]]))
++      below_one <- which(fs < 1)
++      fs[below_one] <- pmin(fs[below_one] + 0.001, 0.999)
++      fs
++ }
+>
+> dir.exp <- setNames(rep(1, length(condition_vars)), condition_vars)     # presence expected
+>
+> ## ---- Helper: truth table + complex / parsimonious / intermediate solutions ---
+> run_solutions <- function(fs_df, outcome, incl.cut, pri.cut = 0.65, n.cut = 3, label) {
++    cat("\n\n========================================\n")
++    cat(label, "| incl.cut =", incl.cut, "| pri.cut =", pri.cut, "| n.cut =", n.cut, "\n")
++    cat("========================================\n\n")
++
++      tt <- truthTable(fs_df, outcome = outcome, conditions = condition_vars,
++                        incl.cut = incl.cut, pri.cut = pri.cut, n.cut = n.cut,
++                        show.cases = TRUE, sort.by = "incl")
++      print(tt)
++
++      n_retained <- sum(tt$tt$n >= n.cut)
++      cat(sprintf("\nConfigurations meeting n.cut: %d; treated as remainders: %d of %d (%.0f%%)\n",
++                   n_retained, 2^length(condition_vars) - n_retained, 2^length(condition_vars),
++                   100 * (2^length(condition_vars) - n_retained) / 2^length(condition_vars)))
++
++      sol_complex <- minimize(tt, details = TRUE, show.cases = TRUE)
++      cat("\n--- COMPLEX SOLUTION ---\n"); print(sol_complex)
++
++      sol_pars <- tryCatch(
++         minimize(tt, details = TRUE, show.cases = TRUE, include = "?", method = "CCubes"),
++         error = function(e) { cat("PARSIMONIOUS SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++      if (!is.null(sol_pars)) { cat("\n--- PARSIMONIOUS SOLUTION ---\n"); print(sol_pars) }
++
++      sol_int <- tryCatch(
++         minimize(tt, details = TRUE, show.cases = TRUE, include = "?",
++                  dir.exp = dir.exp, method = "CCubes"),
++         error = function(e) { cat("INTERMEDIATE SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++      if (!is.null(sol_int)) { cat("\n--- INTERMEDIATE SOLUTION ---\n"); print(sol_int) }
+
++
++     list(tt = tt, complex = sol_complex, parsimonious = sol_pars, intermediate = sol_int)
++ }
+>
+> if (!"Unicorns" %in% names(data)) stop("Missing 'Unicorns' column in the raw data.")
+>
+> ## ---- Crisp outcome ----------------------------------------------------------
+> unicorn_crisp <- as.numeric(data$Unicorns > 0)
+> cat(sprintf("Regions with any unicorn firm: %d of %d\n", sum(unicorn_crisp), nrow(data)))
+Regions with any unicorn firm: 3 of 88
+> print(data.frame(region = rownames(data)[unicorn_crisp == 1],
++                  unicorn_count = data$Unicorns[unicorn_crisp == 1]))
+                         region unicorn_count
+1           Brisbane Inner City             1
+2             Melbourne - Inner             3
+3 Sydney - City and Inner South             7
+>
+> ## ---- Conditions: 25/50/75 percentiles of the RAW values ----------------------
+> fs_raw <- as.data.frame(lapply(condition_vars, function(v)
++   calibrate_pct(as.numeric(data[[v]]), 0.25, 0.50, 0.75)))
+> names(fs_raw) <- condition_vars
+> rownames(fs_raw) <- rownames(data)
+>
+> ## ---- Necessity (Table A.10) ---------------------------------------------------
+> ## RoN (relevance of necessity) is reported with inclN and covN: a condition can
+> ## show high inclN simply because it is almost always present (trivial necessity).
+> nec_unicorn <- pof(fs_raw, unicorn_crisp, relation = "necessity")
+> cat("\nTABLE A.10: necessary conditions for unicorn-firm presence\n")
+
+TABLE A.10: necessary conditions for unicorn-firm presence
+> print(nec_unicorn)
+
+                            inclN   RoN   covN
+-----------------------------------------------
+1           Intermediaries 1.000 0.534 0.070
+2                  Finance 0.928 0.514 0.063
+3   Digital.infrastructure 0.983 0.512 0.066
+4 Physical.infrastructure 0.992 0.516 0.067
+5                   Talent 1.000 0.512 0.067
+6                   Demand 1.000 0.523 0.069
+7                  Culture 0.513 0.511 0.035
+8            New.knowledge 0.525 0.581 0.042
+9                 Networks 0.517 0.519 0.036
+-----------------------------------------------
+
+>
+> nec_tab <- as.data.frame(nec_unicorn$incl.cov)
+> cat("\nConditions with inclN >= 0.90:\n")
+
+Conditions with inclN >= 0.90:
+> print(rownames(nec_tab)[nec_tab$inclN >= 0.90])
+[1] "Intermediaries"           "Finance"                "Digital.infrastructure"   "Physical.infrastructure" "Talent"        "Demand"
+>
+> sink("fsQCA_TableA10_unicorn_necessity.txt")
+> print(nec_unicorn)
+> sink()
+> cat("\nDone. File written to:", getwd(), "\n")
+
+Done. File written to: <data folder>
+>
+> ###############################################################################
+> # SCRIPT 4: FREQUENCY THRESHOLD OF TWO CASES (Tables A.6, A.7)
+> ###############################################################################
+> ###############################################################################
+> # SCRIPT 4 OF 4: ROBUSTNESS - FREQUENCY THRESHOLD OF TWO
+> #
+> # Produces: Tables A.6 and A.7 (solutions). The corresponding truth tables are
+> # printed to the console but are not reported in the paper.
+> # Identical to the main analysis (Script 1) except n.cut = 2 instead of 3.
+> # Input: FSQCA_data.csv (raw).
+> ###############################################################################
+>
+> ## ---- Packages ---------------------------------------------------------------
+> if (!requireNamespace("QCA", quietly = TRUE)) install.packages("QCA")
+> library(QCA)
+>
+> ## ---- Load raw data and clean column names -----------------------------------
+> data <- read.csv("FSQCA_data.csv", stringsAsFactors = FALSE, check.names = TRUE)
+>
+> names(data) <- trimws(names(data))
+> names(data) <- gsub("\\.$", "", names(data))
+> data$SA4.region <- trimws(data$SA4.region)
+> rownames(data) <- data$SA4.region
+>
+> outcome_A <- "Homeostasis"
+> outcome_B <- "Productive.entrepreneurship"
+
+> condition_vars <- c(
++    "Intermediaries", "Finance", "Digital.infrastructure",
++    "Physical.infrastructure", "Talent", "Demand", "Culture",
++    "New.knowledge", "Networks"
++ )
+> all_vars <- c(outcome_A, outcome_B, condition_vars)
+>
+> missing_vars <- all_vars[!all_vars %in% names(data)]
+> if (length(missing_vars) > 0) {
++    stop(sprintf("Missing expected column(s): %s. Check the raw file's column names.",
++                 paste(missing_vars, collapse = ", ")))
++ }
+> cat(sprintf("Loaded %d cases, %d causal conditions, 2 outcomes.\n",
++              nrow(data), length(condition_vars)))
+Loaded 88 cases, 9 causal conditions, 2 outcomes.
+>
+> ## ---- Transformation (applied BEFORE fuzzy calibration) ----------------------
+> ## Conditions: z-score -> exponentiate -> normalise to mean = 1 -> cap at 5.
+> ## Outcomes:    ratio to sample mean -> cap at 5.
+> transform_condition <- function(x) {
++    z <- as.numeric(scale(x))
++    e <- exp(z)
++    pmin(e / mean(e), 5)
++ }
+> transform_outcome <- function(x) pmin(x / mean(x), 5)
+>
+> transformed <- data.frame(row.names = rownames(data))
+> for (v in condition_vars) transformed[[v]] <- transform_condition(as.numeric(data[[v]]))
+> transformed[[outcome_A]] <- transform_outcome(as.numeric(data[[outcome_A]]))
+> transformed[[outcome_B]] <- transform_outcome(as.numeric(data[[outcome_B]]))
+>
+> ## ---- Direct-method fuzzy calibration (Ragin, 2008) ---------------------------
+> ## Anchors are percentiles of the variable's own distribution:
+> ##     full non-membership = p_low, crossover = p_mid, full membership = p_high.
+> ## A constant of 0.001 is then added to every membership score below 1 (capped
+> ## at 0.999) so that no case sits at exactly 0.50 and is dropped from the truth
+> ## table (cf. Fiss, 2011). This is the adjustment used for ALL reported results.
+> calibrate_pct <- function(x, p_low, p_mid, p_high) {
++     th <- quantile(x, probs = c(p_low, p_mid, p_high), na.rm = TRUE)
++     if (length(unique(th)) < 3) stop("Percentile thresholds are not distinct.")
++     fs <- calibrate(x, type = "fuzzy",
++                     thresholds = c(e = th[[1]], cr = th[[2]], i = th[[3]]))
++     below_one <- which(fs < 1)
++     fs[below_one] <- pmin(fs[below_one] + 0.001, 0.999)
++     fs
++ }
+>
+> dir.exp <- setNames(rep(1, length(condition_vars)), condition_vars)    # presence expected
+>
+> ## ---- Helper: truth table + complex / parsimonious / intermediate solutions ---
+> run_solutions <- function(fs_df, outcome, incl.cut, pri.cut = 0.65, n.cut = 3, label) {
++    cat("\n\n========================================\n")
++    cat(label, "| incl.cut =", incl.cut, "| pri.cut =", pri.cut, "| n.cut =", n.cut, "\n")
++    cat("========================================\n\n")
++
++      tt <- truthTable(fs_df, outcome = outcome, conditions = condition_vars,
++                       incl.cut = incl.cut, pri.cut = pri.cut, n.cut = n.cut,
++                       show.cases = TRUE, sort.by = "incl")
++      print(tt)
++
++      n_retained <- sum(tt$tt$n >= n.cut)
++      cat(sprintf("\nConfigurations meeting n.cut: %d; treated as remainders: %d of %d (%.0f%%)\n",
++                  n_retained, 2^length(condition_vars) - n_retained, 2^length(condition_vars),
++                  100 * (2^length(condition_vars) - n_retained) / 2^length(condition_vars)))
++
++      sol_complex <- minimize(tt, details = TRUE, show.cases = TRUE)
++      cat("\n--- COMPLEX SOLUTION ---\n"); print(sol_complex)
++
++      sol_pars <- tryCatch(
++        minimize(tt, details = TRUE, show.cases = TRUE, include = "?", method = "CCubes"),
++        error = function(e) { cat("PARSIMONIOUS SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++      if (!is.null(sol_pars)) { cat("\n--- PARSIMONIOUS SOLUTION ---\n"); print(sol_pars) }
++
++      sol_int <- tryCatch(
++        minimize(tt, details = TRUE, show.cases = TRUE, include = "?",
++                 dir.exp = dir.exp, method = "CCubes"),
++        error = function(e) { cat("INTERMEDIATE SOLUTION FAILED:", conditionMessage(e), "\n"); NULL })
++      if (!is.null(sol_int)) { cat("\n--- INTERMEDIATE SOLUTION ---\n"); print(sol_int) }
++
++      list(tt = tt, complex = sol_complex, parsimonious = sol_pars, intermediate = sol_int)
++ }
+>
+> fs_df <- as.data.frame(lapply(transformed, function(v) calibrate_pct(v, 0.25, 0.50, 0.75)))
+> rownames(fs_df) <- rownames(transformed)
+>
+> tableA6 <- run_solutions(fs_df, outcome_A, incl.cut = 0.80, pri.cut = 0.65, n.cut = 2,
+
++     label = "TABLE A.6: Homeostasis - frequency threshold = 2")
+
+
+========================================
+TABLE A.6: Homeostasis - frequency threshold = 2 | incl.cut = 0.8 | pri.cut = 0.65 | n.cut = 2
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+        Intermediaries Finance Digital.infrastructure Physical.infrastructure Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512           1           1              1                       1              1      1       1          1          1        1     8 0.980 0.973
+511           1           1              1                       1              1      1       1          1          0        1     4 0.913 0.848
+415           1           1              0                       0              1      1       1          1          0        1     2 0.894 0.747
+506           1           1              1                       1              1      1       0          0          1        1     3 0.872 0.778
+ 24           0           0              0                       0              1      0       1          1          1        1     2 0.827 0.663
+378           1           0              1                       1              1      1       0          0          1        1     5 0.815 0.735
+370           1           0              1                       1              1      0       0          0          1        0     2 0.808 0.636
+507           1           1              1                       1              1      1       0          1          0        0     6 0.771 0.673
+135           0           1              0                       0              0      0       1          1          0        0     8 0.588 0.381
+  8           0           0              0                       0              0      0       1          1          1        0     4 0.572 0.329
+106           0           0              1                       1              0      1       0          0          1        0     2 0.550 0.196
+ 66           0           0              1                       0              0      0       0          0          1        0     2 0.456 0.167
+  6           0           0              0                       0              0      0       1          0          1        0     2 0.451 0.217
+  2           0           0              0                       0              0      0       0          0          1        0     8 0.435 0.197
+ 10           0           0              0                       0              0      1       0          0          1        0     3 0.418 0.071
+ 98           0           0              1                       1              0      0       0          0          1        0     2 0.394 0.061
+  1           0           0              0                       0              0      0       0          0          0        0     3 0.363 0.162
+        cases
+512     Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+511     Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+415     Illawarra,Newcastle and Lake Macquarie
+506     Brisbane - South,Brisbane Inner City,Perth - North West
+ 24     Ballarat,Bendigo
+378     Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+370     Brisbane - East,Moreton Bay - South
+507     Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+135     Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+  8     Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+106     Ipswich,Perth - North East
+ 66     Bunbury,Logan - Beaudesert
+  6     Launceston and North East,South East
+  2     Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+ 10     Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+ 98     Mandurah,Moreton Bay - North
+  1     Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+
+
+Configurations meeting n.cut: 17; treated as remainders: 495 of 512 (97%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge +
+    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks +
+    Intermediaries*Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*Demand*Culture*New.knowledge*~Networks +
+    ~Intermediaries*~Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*~Demand*Culture*New.knowledge*Networks -> Homeostasis
+
+                                                                                                                            inclS   PRI   covS   covU
+------------------------------------------------------------------------------------------------------------------------------------------------------
+1                Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge 0.948 0.928 0.242 0.179
+2             Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks 0.829 0.752 0.137 0.100
+3    Intermediaries*Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*Demand*Culture*New.knowledge*~Networks 0.894 0.747 0.056 0.017
+4 ~Intermediaries*~Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*~Demand*Culture*New.knowledge*Networks 0.827 0.663 0.061 0.030
+------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                        M1 0.881 0.836 0.395
+
+                                                                                                                            cases
+---------------------------------------------------------------------------------------------------------------------------------
+1                Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                                            Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer
+   East,Melbourne - South East,Melbourne - West
+2             Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                                            Brisbane - South,Brisbane Inner City,Perth - North West
+3    Intermediaries*Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*Demand*Culture*New.knowledge*~Networks Illawarra,Newcastle and Lake Macquarie
+4 ~Intermediaries*~Finance*~Digital.infrastructure*~Physical.infrastructure*Talent*~Demand*Culture*New.knowledge*Networks Ballarat,Bendigo
+---------------------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M1: Talent*Culture + (Intermediaries*Demand*~New.knowledge) -> Homeostasis
+M2: Talent*Culture + (Intermediaries*Demand*Networks) -> Homeostasis
+M3: Talent*Culture + (Talent*Demand*~New.knowledge) -> Homeostasis
+
+M4: Talent*Culture + (Talent*Demand*Networks) -> Homeostasis
+
+                                                              ---------------------------------
+                                         inclS   PRI   covS   covU   (M1)   (M2)   (M3)   (M4)
+-----------------------------------------------------------------------------------------------
+1                       Talent*Culture 0.906 0.878 0.463 0.204 0.280 0.217 0.272 0.204
+-----------------------------------------------------------------------------------------------
+2 Intermediaries*Demand*~New.knowledge 0.893 0.866 0.377 0.013 0.194
+3        Intermediaries*Demand*Networks 0.908 0.886 0.372 0.008             0.126
+4          Talent*Demand*~New.knowledge 0.846 0.808 0.382 0.005                    0.191
+5                Talent*Demand*Networks 0.874 0.843 0.381 0.000                           0.123
+-----------------------------------------------------------------------------------------------
+                                     M1 0.880 0.849 0.657
+                                     M2 0.878 0.844 0.589
+                                     M3 0.853 0.815 0.654
+                                     M4 0.857 0.816 0.586
+
+                                         cases
+----------------------------------------------
+1                        Talent*Culture Ballarat,Bendigo; Illawarra,Newcastle and Lake Macquarie; Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner
+    South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+----------------------------------------------
+2 Intermediaries*Demand*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West
+3        Intermediaries*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melb
+   ourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+4          Talent*Demand*~New.knowledge Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West
+5                Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melb
+   ourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+----------------------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P3:
+
+M1:    Talent*Culture*New.knowledge*Networks + Intermediaries*Finance*Talent*Demand*Culture*New.knowledge +
+       Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks -> Homeostasis
+
+                                                                                                        inclS   PRI   covS   covU
+----------------------------------------------------------------------------------------------------------------------------------
+1                                                                Talent*Culture*New.knowledge*Networks 0.931 0.904 0.181 0.031
+2                                           Intermediaries*Finance*Talent*Demand*Culture*New.knowledge 0.940 0.916 0.277 0.127
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks 0.900 0.870 0.255 0.114
+----------------------------------------------------------------------------------------------------------------------------------
+                                                                                                    M1 0.888 0.848 0.423
+
+                                                                                                        cases
+-------------------------------------------------------------------------------------------------------------
+1                                                                Talent*Culture*New.knowledge*Networks Ballarat,Bendigo; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer Ea
+   st,Melbourne - South East,Melbourne - West
+2                                           Intermediaries*Finance*Talent*Demand*Culture*New.knowledge Illawarra,Newcastle and Lake Macquarie; Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                                        Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - Sou
+   th East,Melbourne - West
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West
+-------------------------------------------------------------------------------------------------------------
+
+
+From C1P2, C1P4:
+
+M1:    Talent*Culture*New.knowledge*Networks + Intermediaries*Finance*Talent*Demand*Culture*New.knowledge + Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks
+       -> Homeostasis
+
+                                                                                         inclS   PRI   covS   covU
+-------------------------------------------------------------------------------------------------------------------
+1                                                 Talent*Culture*New.knowledge*Networks 0.931 0.904 0.181 0.031
+2                            Intermediaries*Finance*Talent*Demand*Culture*New.knowledge 0.940 0.916 0.277 0.127
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks 0.918 0.899 0.318 0.175
+-------------------------------------------------------------------------------------------------------------------
+                                                                                     M1 0.901 0.871 0.484
+
+                                                                                         cases
+----------------------------------------------------------------------------------------------
+1                                                 Talent*Culture*New.knowledge*Networks Ballarat,Bendigo; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne -
+   South East,Melbourne - West
+2                            Intermediaries*Finance*Talent*Demand*Culture*New.knowledge Illawarra,Newcastle and Lake Macquarie; Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta;
+                                                                                         Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbour
+   ne - West
+3 Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                                                         Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbour
+   ne - West
+----------------------------------------------------------------------------------------------
+
+> tableA7 <- run_solutions(fs_df, outcome_B, incl.cut = 0.85, pri.cut = 0.65, n.cut = 2,
++   label = "TABLE A.7: Productive entrepreneurship - frequency threshold = 2")
+
+========================================
+TABLE A.7: Productive entrepreneurship - frequency threshold = 2 | incl.cut = 0.85 | pri.cut = 0.65 | n.cut = 2
+========================================
+
+
+  OUT: output value
+    n: number of cases in configuration
+ incl: sufficiency inclusion score
+  PRI: proportional reduction in inconsistency
+
+      Intermediaries Finance Digital.infrastructure Physical.infrastructure Talent Demand Culture New.knowledge Networks   OUT    n incl PRI
+512         1           1              1                       1              1      1       1          1          1        1     8 0.985 0.979
+507         1           1              1                       1              1      1       0          1          0        1     6 0.958 0.944
+506         1           1              1                       1              1      1       0          0          1        1     3 0.928 0.879
+378         1           0              1                       1              1      1       0          0          1        1     5 0.910 0.865
+370         1           0              1                       1              1      0       0          0          1        1     2 0.897 0.756
+511         1           1              1                       1              1      1       1          1          0        0     4 0.846 0.753
+415         1           1              0                       0              1      1       1          1          0        0     2 0.783 0.639
+ 24         0           0              0                       0              1      0       1          1          1        0     2 0.758 0.443
+106         0           0              1                       1              0      1       0          0          1        0     2 0.675 0.223
+ 66         0           0              1                       0              0      0       0          0          1        0     2 0.571 0.083
+  8         0           0              0                       0              0      0       1          1          1        0     4 0.544 0.128
+ 98         0           0              1                       1              0      0       0          0          1        0     2 0.504 0.078
+  6         0           0              0                       0              0      0       1          0          1        0     2 0.488 0.086
+ 10         0           0              0                       0              0      1       0          0          1        0     3 0.447 0.052
+  2         0           0              0                       0              0      0       0          0          1        0     8 0.388 0.081
+  1         0           0              0                       0              0      0       0          0          0        0     3 0.339 0.070
+135         0           1              0                       0              0      0       1          1          0        0     8 0.314 0.096
+      cases
+512   Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+507   Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+506   Brisbane - South,Brisbane Inner City,Perth - North West
+378   Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+370   Brisbane - East,Moreton Bay - South
+511   Sydney - Blacktown,Sydney - City and Inner South,Sydney - Inner South West,Sydney - Parramatta
+415   Illawarra,Newcastle and Lake Macquarie
+ 24   Ballarat,Bendigo
+106   Ipswich,Perth - North East
+ 66   Bunbury,Logan - Beaudesert
+  8   Hume,Latrobe - Gippsland,Shepparton,Warrnambool and South West
+ 98   Mandurah,Moreton Bay - North
+  6   Launceston and North East,South East
+ 10   Mackay - Isaac - Whitsunday,Western Australia - Outback (North),Western Australia - Outback (South)
+  2   Cairns,Darling Downs - Maranoa,Queensland - Outback,Toowoomba,Townsville,West and North West,Western Australia - Wheat Belt,Wide Bay
+  1   Barossa - Yorke - Mid North,South Australia - Outback,South Australia - South East
+135   Capital Region,Central West,Coffs Harbour - Grafton,Far West and Orana,Hunter Valley exc Newcastle,Murray,New England and North West,Riverina
+
+
+Configurations meeting n.cut: 17; treated as remainders: 495 of 512 (97%)
+
+--- COMPLEX SOLUTION ---
+
+M1: Intermediaries*~Finance*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*~New.knowledge*Networks +
+    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks +
+    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks +
+    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks -> Productive.entrepreneurship
+
+                                                                                                                         inclS   PRI   covS   covU
+---------------------------------------------------------------------------------------------------------------------------------------------------
+1        Intermediaries*~Finance*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*~New.knowledge*Networks 0.913 0.871 0.138 0.005
+2          Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks 0.920 0.885 0.162 0.014
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks 0.958 0.944 0.175 0.130
+4    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks 0.985 0.979 0.152 0.112
+---------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     M1 0.958 0.945 0.410
+
+                                                                                                                         cases
+------------------------------------------------------------------------------------------------------------------------------
+1         Intermediaries*~Finance*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*~New.knowledge*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West
+2           Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*~New.knowledge*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                                         Brisbane - South,Brisbane Inner City,Perth - North West
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Suth
+   erland
+4    Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Culture*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer Eas
+   t,Melbourne - South East,Melbourne - West
+------------------------------------------------------------------------------------------------------------------------------
+
+
+--- PARSIMONIOUS SOLUTION ---
+
+M01: Intermediaries*~Culture + Intermediaries*Networks -> Productive.entrepreneurship
+M02: Intermediaries*~Culture + Finance*Networks -> Productive.entrepreneurship
+M03: Intermediaries*~Culture + Digital.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M04: Intermediaries*~Culture + Digital.infrastructure*Culture*Networks -> Productive.entrepreneurship
+M05: Intermediaries*~Culture + Digital.infrastructure*New.knowledge*Networks -> Productive.entrepreneurship
+M06: Intermediaries*~Culture + Physical.infrastructure*Talent*Networks -> Productive.entrepreneurship
+
+M07: Intermediaries*~Culture + Physical.infrastructure*Culture*Networks -> Productive.entrepreneurship
+M08: Intermediaries*~Culture + Physical.infrastructure*New.knowledge*Networks -> Productive.entrepreneurship
+M09: Intermediaries*~Culture + Talent*Demand*Networks -> Productive.entrepreneurship
+M10: Intermediaries*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M11: Intermediaries*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M12: Intermediaries*Networks + Finance*~Culture -> Productive.entrepreneurship
+M13: Intermediaries*Networks + Talent*~Culture -> Productive.entrepreneurship
+M14: Intermediaries*Networks + ~Culture*New.knowledge -> Productive.entrepreneurship
+M15: Intermediaries*Networks + Digital.infrastructure*~Culture*~Networks -> Productive.entrepreneurship
+M16: Intermediaries*Networks + Physical.infrastructure*~Culture*~Networks -> Productive.entrepreneurship
+M17: Intermediaries*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+M18: Finance*~Culture + Digital.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M19: Finance*~Culture + Physical.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M20: Finance*Networks + Talent*~Culture -> Productive.entrepreneurship
+M21: Talent*~Culture + Digital.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M22: Talent*~Culture + Digital.infrastructure*Culture*Networks -> Productive.entrepreneurship
+M23: Talent*~Culture + Digital.infrastructure*New.knowledge*Networks -> Productive.entrepreneurship
+M24: Talent*~Culture + Physical.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M25: Talent*~Culture + Physical.infrastructure*Culture*Networks -> Productive.entrepreneurship
+M26: Talent*~Culture + Physical.infrastructure*New.knowledge*Networks -> Productive.entrepreneurship
+M27: Talent*~Culture + Talent*Demand*Networks -> Productive.entrepreneurship
+M28: Talent*~Culture + Demand*Culture*Networks -> Productive.entrepreneurship
+M29: Talent*~Culture + Demand*New.knowledge*Networks -> Productive.entrepreneurship
+M30: ~Culture*New.knowledge + Digital.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M31: ~Culture*New.knowledge + Physical.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M32: Digital.infrastructure*Talent*Networks + Digital.infrastructure*~Culture*~Networks -> Productive.entrepreneurship
+M33: Digital.infrastructure*Talent*Networks + Physical.infrastructure*~Culture*~Networks -> Productive.entrepreneurship
+M34: Digital.infrastructure*Talent*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+M35: Digital.infrastructure*~Culture*~Networks + Physical.infrastructure*Talent*Networks -> Productive.entrepreneurship
+M36: Physical.infrastructure*Talent*Networks + Physical.infrastructure*~Culture*~Networks -> Productive.entrepreneurship
+M37: Physical.infrastructure*Talent*Networks + Demand*~Culture*~Networks -> Productive.entrepreneurship
+
+
+                                                                  ------------------------------------------------------------------------------------------------------------------------------------------
+                                                    inclS   PRI   covS   covU   (M1)   (M2)   (M3)   (M4)   (M5)   (M6)   (M7)   (M8)   (M9)   (M10) (M11) (M12) (M13) (M14) (M15) (M16) (M17) (M18)
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 1                         Intermediaries*~Culture 0.832 0.793 0.428 0.001 0.223 0.296 0.237 0.370 0.365 0.259 0.378 0.372 0.242 0.371 0.366
+ 2                         Intermediaries*Networks 0.883 0.846 0.435 0.004 0.230                                                                             0.303 0.239 0.370 0.281 0.308 0.288
+ 3                                Finance*~Culture 0.881 0.837 0.310 0.000                                                                                   0.178                                     0.184
+ 4                                Finance*Networks 0.915 0.883 0.353 0.004             0.220
+ 5                                 Talent*~Culture 0.827 0.790 0.465 0.025                                                                                          0.269
+ 6                          ~Culture*New.knowledge 0.848 0.783 0.210 0.000                                                                                                 0.145
+ 7          Digital.infrastructure*Talent*Networks 0.918 0.894 0.426 0.000                    0.235                                                                                                    0.300
+ 8       Digital.infrastructure*~Culture*~Networks 0.813 0.741 0.336 0.004                                                                                                        0.182
+ 9         Digital.infrastructure*Culture*Networks 0.896 0.864 0.283 0.000                           0.224
+10   Digital.infrastructure*New.knowledge*Networks 0.952 0.922 0.194 0.000                                  0.130
+11         Physical.infrastructure*Talent*Networks 0.878 0.847 0.388 0.000                                         0.219
+12      Physical.infrastructure*~Culture*~Networks 0.817 0.756 0.316 0.000                                                                                                               0.188
+13        Physical.infrastructure*Culture*Networks 0.864 0.827 0.281 0.005                                                0.230
+14 Physical.infrastructure*New.knowledge*Networks 0.891 0.836 0.180 0.000                                                        0.124
+15                          Talent*Demand*Networks 0.871 0.838 0.406 0.000                                                              0.220
+16                       Demand*~Culture*~Networks 0.806 0.738 0.326 0.000                                                                                                                      0.179
+17                         Demand*Culture*Networks 0.908 0.881 0.279 0.000                                                                     0.222
+18                   Demand*New.knowledge*Networks 0.933 0.894 0.187 0.000                                                                            0.125
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                M1 0.861 0.829 0.659
+                                                M2 0.858 0.825 0.649
+                                                M3 0.858 0.827 0.663
+                                                M4 0.851 0.819 0.652
+                                                M5 0.861 0.825 0.559
+                                                M6 0.842 0.810 0.647
+                                                M7 0.842 0.809 0.659
+                                                M8 0.847 0.809 0.552
+                                                M9 0.836 0.803 0.648
+                                               M10 0.856 0.826 0.650
+                                               M11 0.857 0.821 0.553
+                                               M12 0.875 0.839 0.613
+                                               M13 0.840 0.805 0.704
+                                               M14 0.871 0.835 0.580
+                                               M15 0.848 0.803 0.617
+                                               M16 0.851 0.810 0.624
+                                               M17 0.842 0.797 0.614
+                                               M18 0.896 0.867 0.610
+                                               M19 0.872 0.840 0.590
+                                               M20 0.851 0.818 0.687
+                                               M21 0.861 0.833 0.681
+                                               M22 0.847 0.815 0.692
+                                               M23 0.854 0.820 0.598
+                                               M24 0.855 0.826 0.671
+                                               M25 0.835 0.803 0.694
+                                               M26 0.839 0.802 0.588
+                                               M27 0.856 0.827 0.671
+                                               M28 0.851 0.821 0.687
+                                               M29 0.850 0.815 0.591
+                                               M30 0.891 0.861 0.575
+                                               M31 0.864 0.829 0.542
+
+                                               M32   0.863   0.825   0.608
+                                               M33   0.872   0.838   0.617
+                                               M34   0.863   0.825   0.611
+                                               M35   0.842   0.799   0.599
+                                               M36   0.846   0.809   0.577
+                                               M37   0.839   0.799   0.593
+
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                    (M19) (M20) (M21) (M22) (M23) (M24) (M25) (M26) (M27) (M28) (M29) (M30) (M31) (M32) (M33) (M34) (M35) (M36) (M37)
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 1                         Intermediaries*~Culture
+ 2                         Intermediaries*Networks
+ 3                                Finance*~Culture 0.202
+ 4                                Finance*Networks         0.222
+ 5                                 Talent*~Culture         0.334 0.255 0.409 0.404 0.282 0.414 0.408 0.266 0.408 0.404
+ 6                          ~Culture*New.knowledge                                                                               0.149 0.153
+ 7          Digital.infrastructure*Talent*Networks                0.217                                                          0.365         0.272 0.302 0.285
+ 8       Digital.infrastructure*~Culture*~Networks                                                                                             0.181                0.211
+ 9         Digital.infrastructure*Culture*Networks                       0.227
+10   Digital.infrastructure*New.knowledge*Networks                              0.133
+11         Physical.infrastructure*Talent*Networks 0.280                               0.206                                            0.332                       0.264 0.261 0.267
+12      Physical.infrastructure*~Culture*~Networks                                                                                                    0.191                0.188
+13        Physical.infrastructure*Culture*Networks                                            0.230
+14 Physical.infrastructure*New.knowledge*Networks                                                    0.124
+15                          Talent*Demand*Networks                                                          0.207
+16                       Demand*~Culture*~Networks                                                                                                           0.185                0.205
+17                         Demand*Culture*Networks                                                                 0.222
+18                   Demand*New.knowledge*Networks                                                                        0.126
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+                                                    cases
+---------------------------------------------------------
+ 1                         Intermediaries*~Culture Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 2                         Intermediaries*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 3                                Finance*~Culture Brisbane - South,Brisbane Inner City,Perth - North West; Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 4                                Finance*Networks Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne
+   - South East,Melbourne - West
+ 5                                 Talent*~Culture Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 6                          ~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 7          Digital.infrastructure*Talent*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+ 8       Digital.infrastructure*~Culture*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+ 9         Digital.infrastructure*Culture*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+10   Digital.infrastructure*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+11         Physical.infrastructure*Talent*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+12      Physical.infrastructure*~Culture*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+13        Physical.infrastructure*Culture*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+14 Physical.infrastructure*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+15                          Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner
+    South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+16                       Demand*~Culture*~Networks Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+17                         Demand*Culture*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+18                   Demand*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+---------------------------------------------------------
+
+
+--- INTERMEDIATE SOLUTION ---
+
+From C1P1, C1P3, C1P6, C1P12, C1P13, C1P14, C1P15, C1P16, C1P17, C1P18, C1P19, C1P21, C1P24, C1P30, C1P31, C1P32, C1P33, C1P34, C1P35, C1P36, C1P37:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Networks + Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge
+       -> Productive.entrepreneurship
+
+                                                                                                               inclS   PRI   covS   covU
+-----------------------------------------------------------------------------------------------------------------------------------------
+1                               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Networks 0.940 0.923 0.356 0.306
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge 0.959 0.945 0.180 0.130
+-----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           M1 0.948 0.935 0.485
+
+                                                                                                               cases
+--------------------------------------------------------------------------------------------------------------------
+1                               Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                               Brisbane - South,Brisbane Inner City,Perth - North West; Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North Ea
+   st,Melbourne - North West,Melbourne - Outer East,Melbourne - South East,Melbourne - West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+--------------------------------------------------------------------------------------------------------------------
+
+
+From C1P2, C1P4, C1P5, C1P7, C1P8, C1P10, C1P11, C1P20, C1P22, C1P23, C1P25, C1P26, C1P28, C1P29:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks + Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge +
+
+       Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks -> Productive.entrepreneurship
+
+                                                                                                               inclS   PRI   covS   covU
+-----------------------------------------------------------------------------------------------------------------------------------------
+1                      Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks 0.922 0.889 0.168 0.118
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge 0.959 0.945 0.180 0.130
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks 0.978 0.967 0.162 0.112
+-----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           M1 0.958 0.945 0.410
+
+                                                                                                               cases
+--------------------------------------------------------------------------------------------------------------------
+1                      Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                               Brisbane - South,Brisbane Inner City,Perth - North West
+2 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*New.knowledge*Networks Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourn
+   e - South East,Melbourne - West
+--------------------------------------------------------------------------------------------------------------------
+
+
+From C1P9, C1P27:
+
+M1:    Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks + Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks +
+       Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge -> Productive.entrepreneurship
+
+                                                                                                               inclS   PRI   covS   covU
+-----------------------------------------------------------------------------------------------------------------------------------------
+1                        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks 0.939 0.921 0.347 0.184
+2                      Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks 0.922 0.889 0.168 0.005
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge 0.959 0.945 0.180 0.130
+-----------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           M1 0.948 0.935 0.482
+
+                                                                                                               cases
+--------------------------------------------------------------------------------------------------------------------
+1                        Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*Demand*Networks Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West; Brisbane - South,Brisbane Inner City,Perth - North West;
+                                                                                                               Melbourne - Inner,Melbourne - Inner East,Melbourne - Inner South,Melbourne - North East,Melbourne - North West,Melbourne - Outer East,Melbourn
+   e - South East,Melbourne - West
+2                      Intermediaries*Digital.infrastructure*Physical.infrastructure*Talent*~Culture*Networks Brisbane - East,Moreton Bay - South; Brisbane - North,Brisbane - West,Perth - Inner,Perth - South East,Perth - South West;
+                                                                                                               Brisbane - South,Brisbane Inner City,Perth - North West
+3 Intermediaries*Finance*Digital.infrastructure*Physical.infrastructure*Talent*Demand*~Culture*New.knowledge Sydney - Eastern Suburbs,Sydney - Inner West,Sydney - North Sydney and Hornsby,Sydney - Northern Beaches,Sydney - Ryde,Sydney - Sutherland
+--------------------------------------------------------------------------------------------------------------------
+
+>
+> sink("fsQCA_robustness_frequency_threshold2.txt")
+> for (r in list(tableA6, tableA7)) {
++   print(r$tt); print(r$complex); print(r$parsimonious); print(r$intermediate)
++ }
+> sink()
+> cat("\nDone. File written to:", getwd(), "\n")
+
+Done. File written to: <data folder>
+>
+> sink()
+> cat("All done. Console output saved to:", file.path(getwd(), "Robustness_Console_Output.txt"), "\n")
+All done. Console output saved to: <data folder>/Robustness_Console_Output.txt
+
